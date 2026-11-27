@@ -1,0 +1,27 @@
+{
+    "slug": "MiyaMelo-OSCMap",
+    "version": "2.0.0",
+    "license": "GPL-3.0-only",
+    "author": "MIYAMELO",
+    "name": "MELOMAP :: OSC",
+    "brand": "MIYAMELO",
+    "authorEmail": "info@miyamelo.ch",
+    "pluginUrl": "",
+    "authorUrl": "https://miyamelo.ch",
+    "sourceUrl": "",
+    "manualUrl": "",
+    "modules": [
+        {
+            "slug": "OSCMap",
+            "name": "MELOMAP :: OSC",
+            "description": "Receives OSC messages and maps them to VCV Rack module parameters",
+            "tags": ["Utility", "Controller", "External"]
+        },
+        {
+            "slug": "OSCMapCV",
+            "name": "MELOMAP :: CV",
+            "description": "Expander for MELOMAP :: OSC. Outputs received OSC values (e.g. camera hand tracking) as CV. Chainable to the right for more jacks.",
+            "tags": ["Utility", "Controller", "External", "Expander"]
+        }
+    ]
+}
