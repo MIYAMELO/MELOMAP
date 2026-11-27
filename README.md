@@ -335,7 +335,9 @@ The module saves its state with the patch. Make sure you save your VCV Rack patc
 
 ## Authors
 
-Created by [MIYAMELO](https://miyamelo.ch) | [Melo (Melody Chua)](https://chua.ch)
+Created by [MIYAMELO](https://miyamelo.ch): [Melo (Melody Chua)](https://chua.ch) and MIYA.
+
+Inspired by [OSC'elot](https://github.com/The-Modular-Mind/oscelot) by The Modular Mind and [MIDI-CAT](https://github.com/stoermelder/vcvrack-packone) by stoermelder.
 
 ---
 
