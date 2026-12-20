@@ -33,7 +33,7 @@ Get up and running in under a minute:
 
 1. **Add the module** to your VCV Rack patch (right-click the rack background, search for "MELOMAP").
 
-2. **Set your IP and port.** The IP address field (default `127.0.0.1`) and port field (default `9001`) are in the upper-left corner of the module. Change these to match your OSC source.
+2. **Set your IP and port.** The IP address field (default `127.0.0.1`) and port field (default `9001`) are in the upper-left corner of the module. To receive from another device, see [Receiving OSC Messages](#receiving-osc-messages).
 
 3. **Start receiving.** Receiving starts automatically. The light next to the IP field is green while active. Click **RECV** to stop or start.
 
@@ -53,8 +53,15 @@ The module listens for incoming UDP-based OSC messages.
 
 | Field | Location | Default | Description |
 |-------|----------|---------|-------------|
-| **IP Address** | Upper-left | `127.0.0.1` | `127.0.0.1` accepts messages from this computer only. Any other address (e.g. your LAN IP or `0.0.0.0`) accepts messages from the whole network. |
+| **IP Address** | Upper-left | `127.0.0.1` | `127.0.0.1` accepts messages from this computer only. Any other address accepts messages from the whole network. |
 | **Port** | Next to IP | `9001` | UDP port to listen on. Must be between 1024 and 65535. |
+
+**Receiving from another computer or device:**
+
+1. In MELOMAP, enter any address that does not start with `127.`. `0.0.0.0` is only an example: the IP address of this computer (e.g. `192.168.1.20`) works in the same way.
+2. On the other device, send to the IP address of the computer running VCV Rack (e.g. `192.168.1.20`) and to the port shown in MELOMAP. Do not use `0.0.0.0` there.
+
+The IP field does not filter by sender: entering one device's address does not block the others.
 
 - Click the **RECV** button to start or stop the listener. The light is **green** when active.
 - If you change the IP or port while receiving, the listener automatically restarts with the new settings.
@@ -302,7 +309,7 @@ When multiple items are selected and you right-click one of the selected items, 
 ### I'm not receiving any OSC messages
 
 1. **Is MELOMAP receiving?** The light next to the IP field should be **green**. Click **RECV** to toggle.
-2. **Check your IP address.** Use `127.0.0.1` if both VCV Rack and your OSC source are on the same computer. If you send from another device, you must enter your machine's LAN IP (e.g. `192.168.1.x`) or `0.0.0.0`.
+2. **Check your IP address.** Use `127.0.0.1` if both VCV Rack and your OSC source are on the same computer. If you send from another device, enter any other address, such as this computer's IP address (e.g. `192.168.1.20`) or `0.0.0.0`.
 3. **Check the port number.** Make sure it matches the port your OSC source is sending to. The port must be between 1024 and 65535.
 4. **Firewall.** Make sure your operating system's firewall isn't blocking UDP traffic on that port.
 5. **Is another app using the port?** Two applications listening on the same port can take each other's messages. Close other apps that might be using the same port (other DAWs, OSC tools, etc.).
