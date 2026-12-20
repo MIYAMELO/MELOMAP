@@ -52,8 +52,7 @@ SocketException::SocketException(const char* what) noexcept {
 }
 
 SocketException::SocketException(const SocketException& e) noexcept {
-    std::strncpy(what_, e.what_, 255);
-    what_[255] = '\0';
+    std::memcpy(what_, e.what_, sizeof(what_));
 }
 
 SocketException& SocketException::operator=(const SocketException& e) noexcept {
