@@ -41,6 +41,7 @@
 #include <cstdio>
 #include <vector>
 #include <algorithm>
+#include <atomic>
 
 // Winsock initialization helper
 class WinsockInit {
@@ -195,7 +196,7 @@ class SocketReceiveMultiplexer::Implementation {
 public:
     std::vector<std::pair<UdpSocket*, PacketListener*>> socketListeners_;
     std::vector<std::pair<int, TimerListener*>> timerListeners_;
-    volatile bool break_;
+    std::atomic<bool> break_;
 
     Implementation() : break_(false) {}
 
@@ -227,8 +228,8 @@ public:
         const int bufferSize = 65536;
         char buffer[bufferSize];
 
-        break_ = false;
-
+        // break_ is deliberately not reset here: AsynchronousBreak() may already have
+        // been called between thread creation and Run(), and must not be lost.
         while (!break_) {
             fd_set readfds;
             FD_ZERO(&readfds);

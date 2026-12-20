@@ -3,11 +3,9 @@
 #include <queue>
 #include <mutex>
 #include <thread>
-#include <memory>
-#include <functional>
 #include <atomic>
-#include <future>
-#include <chrono>
+#include <cstring>
+#include <string>
 
 #include "OSCMessage.hpp"
 #include "oscpack/osc/OscPacketListener.h"
@@ -20,22 +18,29 @@ namespace MiyaMelo {
 // Thread-safe OSC receiver
 class OSCReceiver : public osc::OscPacketListener {
 private:
+    // Limits for data arriving from the network. They are far above normal use
+    // and keep a flood or an oversized packet from exhausting memory.
+    static const size_t MAX_QUEUED_MESSAGES = 16384;
+    static const size_t MAX_ADDRESS_LENGTH = 1024;
+    static const size_t MAX_ARGS = 16;
+    static const size_t MAX_STRING_LENGTH = 128;
+
     UdpListeningReceiveSocket* listenSocket;
     std::queue<OSCMessage> messageQueue;
     std::mutex queueMutex;
     std::mutex startStopMutex;  // Protect start/stop from race conditions
     std::thread listenThread;
     std::atomic<bool> running;
-    int port;
 
 public:
-    OSCReceiver() : listenSocket(nullptr), running(false), port(0) {}
+    OSCReceiver() : listenSocket(nullptr), running(false) {}
 
     ~OSCReceiver() {
         stop();
     }
 
-    bool start(int newPort) {
+    // loopbackOnly: accept messages from this computer only
+    bool start(int port, bool loopbackOnly) {
         std::lock_guard<std::mutex> lock(startStopMutex);
 
         if (running) {
@@ -43,10 +48,10 @@ public:
             stopInternal();
         }
 
-        port = newPort;
-
         try {
-            IpEndpointName endpoint(IpEndpointName::ANY_ADDRESS, port);
+            const uint32_t LOOPBACK_ADDRESS = 0x7F000001;  // 127.0.0.1
+            const uint32_t anyAddress = IpEndpointName::ANY_ADDRESS;
+            IpEndpointName endpoint(loopbackOnly ? LOOPBACK_ADDRESS : anyAddress, port);
 
             // Create socket on main thread
             listenSocket = new UdpListeningReceiveSocket(endpoint, this);
@@ -100,9 +105,8 @@ private:
             listenSocket->AsynchronousBreak();
         }
 
-        // AsynchronousBreak() reliably wakes Run() (oscpack uses an internal
-        // break pipe created in the socket ctor, so it works even if Run() has
-        // not started yet), so a plain join completes promptly.
+        // Run() checks the break flag at least once per second and never resets
+        // it, so a plain join always completes, even if Run() has not started yet.
         //
         // NOTE: do NOT reintroduce the std::async + wait_for + detach pattern.
         // ~future() blocks until the async task (listenThread.join()) finishes,
@@ -124,33 +128,23 @@ public:
         return running;
     }
 
-    int getPort() const {
-        return port;
-    }
-
     // Called by main thread to get next message (returns false if queue empty)
     bool shift(OSCMessage* message) {
         if (!message) return false;
 
         std::lock_guard<std::mutex> lock(queueMutex);
         if (!messageQueue.empty()) {
-            *message = messageQueue.front();
+            *message = std::move(messageQueue.front());
             messageQueue.pop();
             return true;
         }
         return false;
     }
 
-    // Get queue size
+    // Number of messages waiting
     size_t queueSize() {
         std::lock_guard<std::mutex> lock(queueMutex);
         return messageQueue.size();
-    }
-
-    // Clear queue
-    void clearQueue() {
-        std::lock_guard<std::mutex> lock(queueMutex);
-        while (!messageQueue.empty()) messageQueue.pop();
     }
 
 protected:
@@ -159,17 +153,20 @@ protected:
                         const IpEndpointName& endpoint) override {
         (void)endpoint;  // Unused
 
+        if (std::strlen(msg.AddressPattern()) > MAX_ADDRESS_LENGTH) return;
+
         OSCMessage oscMsg;
         oscMsg.setAddress(msg.AddressPattern());
 
         // Parse arguments
         for (osc::ReceivedMessageArgumentIterator it = msg.ArgumentsBegin(); it != msg.ArgumentsEnd(); ++it) {
+            if (oscMsg.getNumArgs() >= MAX_ARGS) break;
             if ((*it).IsFloat()) {
                 oscMsg.addFloatArg((*it).AsFloatUnchecked());
             } else if ((*it).IsInt32()) {
                 oscMsg.addIntArg((*it).AsInt32Unchecked());
             } else if ((*it).IsString()) {
-                oscMsg.addStringArg((*it).AsStringUnchecked());
+                oscMsg.addStringArg(std::string((*it).AsStringUnchecked()).substr(0, MAX_STRING_LENGTH));
             } else if ((*it).IsDouble()) {
                 oscMsg.addFloatArg(static_cast<float>((*it).AsDoubleUnchecked()));
             } else if ((*it).IsInt64()) {
@@ -183,7 +180,8 @@ protected:
         // Thread-safe queue push
         {
             std::lock_guard<std::mutex> lock(queueMutex);
-            messageQueue.push(oscMsg);
+            if (messageQueue.size() >= MAX_QUEUED_MESSAGES) messageQueue.pop();  // keep the newest
+            messageQueue.push(std::move(oscMsg));
         }
     }
 };

@@ -38,12 +38,19 @@ protected:
     virtual void ProcessMessage(const osc::ReceivedMessage& m,
                                 const IpEndpointName& remoteEndpoint) = 0;
 
+    // Bundles may be nested. The depth limit keeps a hostile packet from
+    // exhausting the listener thread's stack.
+    static const int MAX_BUNDLE_DEPTH = 16;
+
     virtual void ProcessBundle(const osc::ReceivedBundle& b,
-                               const IpEndpointName& remoteEndpoint) {
+                               const IpEndpointName& remoteEndpoint, int depth = 0) {
+        if (depth >= MAX_BUNDLE_DEPTH)
+            throw MalformedBundleException("bundles nested too deeply");
+
         // Default implementation: iterate through bundle elements
         for (auto it = b.ElementsBegin(); it != b.ElementsEnd(); ++it) {
             if ((*it).IsBundle()) {
-                ProcessBundle(ReceivedBundle((*it).Contents(), (*it).Size()), remoteEndpoint);
+                ProcessBundle(ReceivedBundle((*it).Contents(), (*it).Size()), remoteEndpoint, depth + 1);
             } else {
                 ProcessMessage(ReceivedMessage((*it).Contents(), (*it).Size()), remoteEndpoint);
             }

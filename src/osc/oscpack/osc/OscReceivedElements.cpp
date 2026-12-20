@@ -195,8 +195,49 @@ void ReceivedMessage::Init(const char* message, size_t size) {
 
     typeTagsEnd_ = p;
 
-    arguments_ = message + RoundUp4(p - message + 1);
+    // Validate every argument against the packet size before anything reads it.
+    // Packets come from the network, so a type tag may promise data that is not there.
+    size_t offset = RoundUp4(p - message + 1);
+    arguments_ = message + (offset < size ? offset : size);
     end_ = message + size;
+
+    for (const char* tag = typeTagsBegin_; tag != typeTagsEnd_; ++tag) {
+        const size_t remaining = offset < size ? size - offset : 0;
+        size_t needed = 0;
+        switch (*tag) {
+            case TRUE_TYPE_TAG:
+            case FALSE_TYPE_TAG:
+            case NIL_TYPE_TAG:
+            case INFINITUM_TYPE_TAG:
+            case ARRAY_BEGIN_TYPE_TAG:
+            case ARRAY_END_TYPE_TAG:
+                break;
+            case INT64_TYPE_TAG:
+            case TIME_TAG_TYPE_TAG:
+            case DOUBLE_TYPE_TAG:
+                needed = 8;
+                break;
+            case STRING_TYPE_TAG:
+            case SYMBOL_TYPE_TAG: {
+                const void* terminator = remaining ? std::memchr(message + offset, '\0', remaining) : nullptr;
+                if (!terminator)
+                    throw MalformedMessageException("string argument not null terminated");
+                needed = static_cast<const char*>(terminator) - (message + offset) + 1;
+                break;
+            }
+            case BLOB_TYPE_TAG:
+                if (remaining < 4)
+                    throw MalformedMessageException("blob size extends past end");
+                needed = 4 + static_cast<size_t>(ToUInt32(message + offset));
+                break;
+            default:
+                needed = 4;  // same step as ReceivedMessageArgumentIterator::Advance()
+                break;
+        }
+        if (needed > remaining)
+            throw MalformedMessageException("argument extends past end");
+        offset += RoundUp4(needed);
+    }
 }
 
 ReceivedMessage::ReceivedMessage(const ReceivedPacket& packet) {

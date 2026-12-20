@@ -31,7 +31,8 @@
 
 uint32_t IpAddressFromString(const char* s) {
     uint32_t a, b, c, d;
-    if (std::sscanf(s, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+    if (std::sscanf(s, "%u.%u.%u.%u", &a, &b, &c, &d) == 4
+        && a <= 255 && b <= 255 && c <= 255 && d <= 255) {
         return (a << 24) | (b << 16) | (c << 8) | d;
     }
     return 0;
@@ -45,7 +46,7 @@ IpEndpointName::IpEndpointName(const char* addressName, int port)
 }
 
 void IpEndpointName::AddressAsString(char* s) const {
-    std::sprintf(s, "%u.%u.%u.%u",
+    std::snprintf(s, 16, "%u.%u.%u.%u",
         (address_ >> 24) & 0xFF,
         (address_ >> 16) & 0xFF,
         (address_ >> 8) & 0xFF,
@@ -53,7 +54,7 @@ void IpEndpointName::AddressAsString(char* s) const {
 }
 
 void IpEndpointName::AddressAndPortAsString(char* s) const {
-    std::sprintf(s, "%u.%u.%u.%u:%d",
+    std::snprintf(s, 24, "%u.%u.%u.%u:%d",
         (address_ >> 24) & 0xFF,
         (address_ >> 16) & 0xFF,
         (address_ >> 8) & 0xFF,

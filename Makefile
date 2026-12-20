@@ -23,6 +23,6 @@ SOURCES += $(wildcard src/*.cpp)
 FLAGS += -Isrc/osc
 
 # Distribution files
-DISTRIBUTABLES += $(wildcard LICENSE*) res
+DISTRIBUTABLES += $(wildcard LICENSE*)
 
 include $(RACK_DIR)/plugin.mk

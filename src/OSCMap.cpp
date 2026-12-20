@@ -8,9 +8,9 @@
 
 #include <unordered_map>
 #include <algorithm>
-#include <fstream>
 #include <set>
 #include <mutex>
+#include <climits>
 #include <deque>
 #include <ctime>
 #include <cstring>
@@ -25,7 +25,6 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #endif
-#include "visual_mode.hpp"
 
 namespace MiyaMelo {
 
@@ -53,12 +52,6 @@ static void mlCrystalText(NVGcontext* vg, float x, float y, const char* s)
     { mlGlowText(vg,x,y,s, ML_CRYSTAL(), 7.f,0.67f, 20.f,0.38f); }
 static void mlMiyaText(NVGcontext* vg, float x, float y, const char* s)
     { mlGlowText(vg,x,y,s, ML_MIYA(),    7.f,0.67f, 16.f,0.28f); }
-static void mlCrystalDim(NVGcontext* vg, float x, float y, const char* s) {
-    NVGcolor col=ML_CRYSTAL(); col.a=0.45f;
-    NVGcolor g=col; g.a=0.20f;
-    nvgFontBlur(vg,5.f); nvgFillColor(vg,g); nvgText(vg,x,y,s,nullptr);
-    nvgFontBlur(vg,0.f); nvgFillColor(vg,col); nvgText(vg,x,y,s,nullptr);
-}
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Default settings
@@ -77,7 +70,7 @@ struct OSCEntry {
     int targetParamId = -1;        // Target parameter ID
     uint64_t lastUpdateFrame = 0;  // Frame when last updated (for activity indicator)
     bool isActive = false;         // Recently received data
-    bool needsCleanup = false;     // Deferred cleanup flag (set by audio thread, cleared by UI thread)
+    bool needsCleanup = false;     // Deferred cleanup flag (set by applyMapping, cleared by OSCMapWidget::step)
     bool isDirty = false;          // True when value needs to be applied to parameter
     float lastFeedbackValue = -1.f; // Last value sent back as feedback (echo suppression; -1 = never sent)
     double lastAckMs = -1.0;       // 最後に /mmack を送った時刻（2秒に1回へ間引く。-1=未送信）
@@ -109,10 +102,6 @@ struct UndoSnapshot {
     int nextFolderUniqueId;
 };
 
-// Forward declarations
-struct OSCMapModule;
-struct OSCMapWidget;
-
 // ── 適用ACK の送信（KARENO へ生 UDP・非ブロッキング・送りっぱなし）──────────────
 // CHORA / AION の逆 OSC 送信（ChoraOscTx）と同じ作り。oscpack は受信専用で
 // バンドルされているので、送信は 40 行の生 UDP で足りる。宛先は Bridge の
@@ -126,6 +115,17 @@ struct MmAckTx {
     bool ok() const { return fd >= 0; }
 #endif
     struct sockaddr_in dst;
+    MmAckTx() = default;
+    MmAckTx(const MmAckTx&) = delete;
+    MmAckTx& operator=(const MmAckTx&) = delete;
+    ~MmAckTx() {
+        if (!ok()) return;
+#ifdef ARCH_WIN
+        ::closesocket(fd);
+#else
+        ::close(fd);
+#endif
+    }
     void ensure() {
         if (ok()) return;
 #ifdef ARCH_WIN
@@ -191,7 +191,7 @@ struct OSCMapModule : Module, public OSCMapCVSource {
     std::string ipAddress = DEFAULT_IP;
     std::string port = DEFAULT_PORT;
     bool receiving = false;  // false で初期化。startReceiver() が成功したら true になる
-    // 受信開始は process() に遅延させる（コンストラクタ/ dataFromJson で start/stop を
+    // 受信開始は OSCMapWidget::step() に遅延させる（コンストラクタ/ dataFromJson で start/stop を
     // 競合させると oscpack の Run() 前に AsynchronousBreak が消え、join が永久ハングする）。
     bool receiverStartPending = true;  // 新規追加/ロード後に step() が一度だけ起動する
     uint64_t uiFrame = 0;              // step() 駆動フレームカウンタ（pumpOSC のタイミング基準）
@@ -240,7 +240,6 @@ struct OSCMapModule : Module, public OSCMapCVSource {
     std::deque<UndoSnapshot> redoStack;  // No size limit on redo
 
     // OSC Monitor state
-    bool monitorActive = false;  // True while monitor dialog is open
     static const int MONITOR_MAX_ENTRIES = 50;
     struct MonitorEntry {
         std::string address;
@@ -249,7 +248,7 @@ struct OSCMapModule : Module, public OSCMapCVSource {
         bool hasFloat = false;         // Whether this message had a float arg
     };
     std::vector<MonitorEntry> monitorLog;  // Rolling log of recent messages
-    std::mutex monitorMutex;  // Protects monitorLog from audio/UI thread races
+    std::mutex monitorMutex;  // Protects monitorLog
 
     MmAckTx ackTx;            // 適用ACK（/mmack<path>）の送信。applyMapping から使う
 
@@ -258,14 +257,6 @@ struct OSCMapModule : Module, public OSCMapCVSource {
 
     // ParamHandles for tracking mapped parameters
     std::vector<ParamHandle*> paramHandles;
-
-    // Processing rate dividers
-    dsp::ClockDivider processDivider;
-    dsp::ClockDivider lightDivider;
-
-    // Receiver health check (auto-restart after sleep)
-    int receiverRestartCooldown = 0;
-    static const int RECEIVER_RESTART_COOLDOWN_FRAMES = 512;
 
     // ── MELOMAP CV expander (right side) ──────────────────────────────────
     // cvSnapshot mirrors {path,value} of every entry. It is refreshed on the UI
@@ -286,11 +277,9 @@ struct OSCMapModule : Module, public OSCMapCVSource {
                 std::strncpy(s.path, e.path.c_str(), OSCMapCVMessage::PATH_LEN - 1);
                 s.path[OSCMapCVMessage::PATH_LEN - 1] = '\0';
                 s.value  = e.value;
-                s.active = e.isActive;
             } else {
                 s.path[0] = '\0';   // folders have no CV value
                 s.value   = 0.f;
-                s.active  = false;
             }
         }
         cvSnapshot.count     = n;
@@ -300,10 +289,7 @@ struct OSCMapModule : Module, public OSCMapCVSource {
     OSCMapModule() {
         config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
 
-        processDivider.setDivision(256);   // ~172 Hz at 44.1kHz
-        lightDivider.setDivision(2048);    // ~21 Hz
-
-        // 受信はコンストラクタでは起動しない（process() が receiverStartPending を見て一度だけ起動）。
+        // 受信はコンストラクタでは起動しない（OSCMapWidget::step() が receiverStartPending を見て一度だけ起動）。
         // ここで起動して dataFromJson が直後に stop すると Run() 前の break 消失でハングする。
     }
 
@@ -353,14 +339,12 @@ struct OSCMapModule : Module, public OSCMapCVSource {
             return;
         }
 
-        receiving = oscReceiver.start(portNum);
-        INFO("[MELOMAP] startReceiver: oscReceiver.start(%d) -> %s", portNum, receiving ? "OK" : "FAIL");
+        // 127.x.x.x (the default) accepts messages from this computer only.
+        // Any other address listens on all network interfaces.
+        bool loopbackOnly = ipAddress == "localhost" || (IpAddressFromString(ipAddress.c_str()) >> 24) == 127;
 
-        if (!receiving) {
-            // 起動失敗（ポート占有中など）→ 自動再試行ループを有効化
-            // SO_REUSEPORT により通常は即成功するはずだが、念のため
-            receiverRestartCooldown = RECEIVER_RESTART_COOLDOWN_FRAMES;
-        }
+        receiving = oscReceiver.start(portNum, loopbackOnly);
+        INFO("[MELOMAP] startReceiver: oscReceiver.start(%d) -> %s", portNum, receiving ? "OK" : "FAIL");
     }
 
     void stopReceiver() {
@@ -388,11 +372,11 @@ struct OSCMapModule : Module, public OSCMapCVSource {
     // portNum<1024 で早期 return（bind せず）→ 以降 receiving==false なので
     // 残りのキー入力（最終的な "9001" 含む）が全て無視され、二度と起動しない。
     //
-    // → 受信中かどうかに関わらず必ず張り直す。起動自体は process() に集約して
+    // → 受信中かどうかに関わらず必ず張り直す。起動自体は OSCMapWidget::step() に集約して
     //   「start 直後に stop」の競合（oscpack の break 消失ハング）を避ける。
     void restartReceiver() {
         stopReceiver();               // 現在のバインドを解除（未起動なら no-op）
-        receiverStartPending = true;  // 次の process() で新しい port に張り直す
+        receiverStartPending = true;  // 次の step() で新しい port に張り直す
     }
 
     //-------------------------------------------------------------------------
@@ -779,17 +763,6 @@ struct OSCMapModule : Module, public OSCMapCVSource {
                 result.push_back(static_cast<int>(i));
             }
         }
-    }
-
-    // Get indices of entries/folders in a specific folder
-    std::vector<int> getEntriesInFolder(int fId) {
-        std::vector<int> result;
-        for (size_t i = 0; i < entries.size(); i++) {
-            if (entries[i].parentFolderId == fId) {
-                result.push_back(static_cast<int>(i));
-            }
-        }
-        return result;
     }
 
     // Count all entries (not folders) inside a folder recursively
@@ -1214,6 +1187,109 @@ struct OSCMapModule : Module, public OSCMapCVSource {
         json_decref(rootJ);
     }
 
+    // JSON comes from patch, preset and config files, which may be damaged or
+    // hand-edited: read every field with a type check.
+    static std::string jsonString(json_t* objJ, const char* key, const std::string& fallback) {
+        json_t* valueJ = json_object_get(objJ, key);
+        return json_is_string(valueJ) ? std::string(json_string_value(valueJ)) : fallback;
+    }
+
+    static int jsonInt(json_t* objJ, const char* key, int fallback) {
+        json_t* valueJ = json_object_get(objJ, key);
+        if (!json_is_integer(valueJ)) return fallback;
+        json_int_t value = json_integer_value(valueJ);
+        return (value < INT_MIN || value > INT_MAX) ? fallback : static_cast<int>(value);
+    }
+
+    // Append entries and folders from a JSON array (patch or config file)
+    void loadEntries(json_t* entriesJ) {
+        size_t i;
+        json_t* entryJ;
+        json_array_foreach(entriesJ, i, entryJ) {
+            // Handle old format (string)
+            if (json_is_string(entryJ)) {
+                addEntry(json_string_value(entryJ));
+                continue;
+            }
+            if (!json_is_object(entryJ)) continue;
+
+            std::string entryType = jsonString(entryJ, "type", "entry");
+            int parentFolderId = jsonInt(entryJ, "parentFolderId", -1);
+
+            if (entryType == "folder") {
+                if (!json_is_string(json_object_get(entryJ, "folderName"))) continue;
+                OSCEntry entry;
+                entry.type = OSCEntry::FOLDER;
+                entry.folderName = jsonString(entryJ, "folderName", "");
+                entry.folderId = jsonInt(entryJ, "folderId", -1);
+                entry.parentFolderId = parentFolderId;
+
+                entries.push_back(entry);
+                paramHandles.push_back(nullptr);  // Folders don't have param handles
+            } else if (entryType == "keymap") {
+                // Skip legacy key mapping entries
+                continue;
+            } else {
+                json_t* pathJ = json_object_get(entryJ, "path");
+                if (!json_is_string(pathJ)) continue;
+
+                int index = addEntry(json_string_value(pathJ));
+                entries[index].parentFolderId = parentFolderId;
+
+                // Only config files store values
+                json_t* valueJ = json_object_get(entryJ, "value");
+                if (json_is_real(valueJ)) {
+                    entries[index].value = finiteUnit(static_cast<float>(json_real_value(valueJ)));
+                }
+
+                json_t* moduleIdJ = json_object_get(entryJ, "targetModuleId");
+                int64_t moduleId = json_is_integer(moduleIdJ) ? json_integer_value(moduleIdJ) : -1;
+                int paramId = jsonInt(entryJ, "targetParamId", -1);
+                if (moduleId >= 0 && paramId >= 0) {
+                    setMapping(index, moduleId, paramId);
+                }
+            }
+        }
+        repairFolders();
+    }
+
+    // Give every folder a unique valid ID and break parent loops. Folder code
+    // walks parent links, so a loop in a damaged file would hang or crash Rack.
+    void repairFolders() {
+        static const int MAX_FOLDER_ID = 1000000000;  // leaves room for new IDs
+        std::unordered_map<int, int> parentOf;
+        std::vector<size_t> invalid;
+        int maxId = -1;
+        for (size_t i = 0; i < entries.size(); i++) {
+            if (!entries[i].isFolder()) continue;
+            int id = entries[i].folderId;
+            if (id < 0 || id > MAX_FOLDER_ID || parentOf.count(id)) {
+                invalid.push_back(i);
+                continue;
+            }
+            parentOf[id] = entries[i].parentFolderId;
+            maxId = std::max(maxId, id);
+        }
+        if (nextFolderUniqueId <= maxId || nextFolderUniqueId > MAX_FOLDER_ID) {
+            nextFolderUniqueId = maxId + 1;
+        }
+        for (size_t i : invalid) {
+            entries[i].folderId = nextFolderUniqueId++;
+            parentOf[entries[i].folderId] = entries[i].parentFolderId;
+        }
+        for (auto& entry : entries) {
+            if (!entry.isFolder()) continue;
+            std::set<int> visited;
+            int id = entry.folderId;
+            while (parentOf.count(id) && visited.insert(id).second) id = parentOf[id];
+            if (visited.size() > 0 && id == entry.folderId) {  // walked back to itself
+                entry.parentFolderId = -1;
+                parentOf[entry.folderId] = -1;
+            }
+        }
+        if (!parentOf.count(currentFolderId)) currentFolderId = -1;
+    }
+
     void loadConfig(const char* filepath) {
         FILE* file = std::fopen(filepath, "r");
         if (!file) return;
@@ -1224,101 +1300,31 @@ struct OSCMapModule : Module, public OSCMapCVSource {
 
         if (!rootJ) return;
 
+        // Not a MELOMAP config: keep the current configuration
+        json_t* entriesJ = json_object_get(rootJ, "entries");
+        if (!json_is_array(entriesJ)) {
+            json_decref(rootJ);
+            return;
+        }
+
         // Clear existing entries
         clearAllEntries();
 
-        // Load IP and port
-        json_t* ipJ = json_object_get(rootJ, "ipAddress");
-        if (ipJ && json_is_string(ipJ)) {
-            ipAddress = json_string_value(ipJ);
-        }
+        std::string oldIpAddress = ipAddress;
+        std::string oldPort = port;
+        ipAddress = jsonString(rootJ, "ipAddress", ipAddress);
+        port = jsonString(rootJ, "port", port);
+        nextFolderUniqueId = jsonInt(rootJ, "nextFolderUniqueId", 0);
 
-        json_t* portJ = json_object_get(rootJ, "port");
-        if (portJ && json_is_string(portJ)) {
-            port = json_string_value(portJ);
-        }
-
-        // Check version
-        int version = 1;
-        json_t* versionJ = json_object_get(rootJ, "version");
-        if (versionJ) version = static_cast<int>(json_integer_value(versionJ));
-
-        if (version >= 2) {
-            json_t* nfJ = json_object_get(rootJ, "nextFolderUniqueId");
-            if (nfJ) nextFolderUniqueId = static_cast<int>(json_integer_value(nfJ));
-        }
-
-        // Load entries with full data
-        json_t* entriesJ = json_object_get(rootJ, "entries");
-        if (entriesJ && json_is_array(entriesJ)) {
-            size_t i;
-            json_t* entryJ;
-            json_array_foreach(entriesJ, i, entryJ) {
-                // Handle old format (string)
-                if (json_is_string(entryJ)) {
-                    addEntry(json_string_value(entryJ));
-                    continue;
-                }
-
-                if (!json_is_object(entryJ)) continue;
-
-                // Check entry type
-                json_t* typeJ = json_object_get(entryJ, "type");
-                std::string entryType = typeJ ? json_string_value(typeJ) : "entry";
-
-                int parentFolderId = -1;
-                json_t* pfJ = json_object_get(entryJ, "parentFolderId");
-                if (pfJ) parentFolderId = static_cast<int>(json_integer_value(pfJ));
-
-                if (entryType == "folder") {
-                    // Restore folder
-                    json_t* fnJ = json_object_get(entryJ, "folderName");
-                    json_t* fiJ = json_object_get(entryJ, "folderId");
-                    if (fnJ && fiJ) {
-                        OSCEntry entry;
-                        entry.type = OSCEntry::FOLDER;
-                        entry.folderName = json_string_value(fnJ);
-                        entry.folderId = static_cast<int>(json_integer_value(fiJ));
-                        entry.parentFolderId = parentFolderId;
-
-                        entries.push_back(entry);
-                        paramHandles.push_back(nullptr);
-                    }
-                } else if (entryType == "keymap") {
-                    // Skip legacy key mapping entries
-                    continue;
-                } else {
-                    // Restore OSC entry
-                    json_t* pathJ = json_object_get(entryJ, "path");
-                    if (!pathJ || !json_is_string(pathJ)) continue;
-
-                    int savedFolderId = currentFolderId;
-                    currentFolderId = parentFolderId;
-                    int index = addEntry(json_string_value(pathJ));
-                    currentFolderId = savedFolderId;
-                    entries[index].parentFolderId = parentFolderId;
-
-                    // Restore value
-                    json_t* valueJ = json_object_get(entryJ, "value");
-                    if (valueJ && json_is_real(valueJ)) {
-                        entries[index].value = static_cast<float>(json_real_value(valueJ));
-                    }
-
-                    // Restore mapping
-                    int64_t moduleId = json_integer_value(json_object_get(entryJ, "targetModuleId"));
-                    int paramId = static_cast<int>(json_integer_value(json_object_get(entryJ, "targetParamId")));
-
-                    if (moduleId >= 0) {
-                        setMapping(index, moduleId, paramId);
-                    }
-                }
-            }
-        }
+        loadEntries(entriesJ);
 
         json_decref(rootJ);
 
         // Navigate to root after loading
         currentFolderId = -1;
+
+        // Listen on the address and port that are now displayed
+        if (receiving && (ipAddress != oldIpAddress || port != oldPort)) restartReceiver();
     }
 
     //-------------------------------------------------------------------------
@@ -1343,7 +1349,8 @@ struct OSCMapModule : Module, public OSCMapCVSource {
 
         // Drain OSC message queue
         OSCMessage msg;
-        while (oscReceiver.shift(&msg)) {
+        // Only what is queued now, so a flood of messages cannot stall the UI
+        for (size_t pending = oscReceiver.queueSize(); pending > 0 && oscReceiver.shift(&msg); pending--) {
             // Always log to monitor (rolling buffer of last 50 messages)
             {
                 MonitorEntry me;
@@ -1370,7 +1377,7 @@ struct OSCMapModule : Module, public OSCMapCVSource {
                 for (size_t a = 0; a < msg.getNumArgs(); a++) {
                     if (msg.getArgType(a) == 'f') {
                         me.hasFloat = true;
-                        me.firstFloatValue = clamp(msg.getArgAsFloat(a), 0.f, 1.f);
+                        me.firstFloatValue = finiteUnit(msg.getArgAsFloat(a));
                         break;
                     }
                 }
@@ -1403,7 +1410,9 @@ struct OSCMapModule : Module, public OSCMapCVSource {
                 fe.targetParamId >= static_cast<int>(tm->paramQuantities.size())) continue;
             ParamQuantity* pq = tm->paramQuantities[fe.targetParamId];
             if (!pq) continue;
-            float cur = clamp(pq->getScaledValue(), 0.f, 1.f);
+            float cur = pq->getScaledValue();
+            if (!std::isfinite(cur)) continue;
+            cur = clamp(cur, 0.f, 1.f);
             if (fe.lastFeedbackValue < 0.f || std::fabs(cur - fe.lastFeedbackValue) > 1e-3f) {
                 fe.lastFeedbackValue = cur;
                 sendFeedback(fe.path, cur);
@@ -1439,6 +1448,10 @@ struct OSCMapModule : Module, public OSCMapCVSource {
         if (msg.getNumArgs() > 0) {
             value = msg.getArgAsFloat(0);
         }
+
+        // Ignore NaN/Inf: the parameter keeps its last good value.
+        // (clamp() would turn NaN into 1.0, a jump to the maximum.)
+        if (!std::isfinite(value)) return;
 
         // Clamp to 0-1 range (assumes normalized OSC values)
         value = clamp(value, 0.0f, 1.0f);
@@ -1496,8 +1509,7 @@ struct OSCMapModule : Module, public OSCMapCVSource {
         // Get target module
         Module* targetModule = APP->engine->getModule(entry.targetModuleId);
         if (!targetModule) {
-            // Module was deleted - mark for deferred cleanup
-            // DON'T call clearMapping() here - we're on the audio thread!
+            // Module was deleted - OSCMapWidget::step() clears the mapping
             entry.needsCleanup = true;
             entry.isDirty = false;
             return;
@@ -1520,6 +1532,15 @@ struct OSCMapModule : Module, public OSCMapCVSource {
 
         // Check if this is a switch/button type parameter
         SwitchQuantity* sq = dynamic_cast<SwitchQuantity*>(pq);
+
+        // Never write NaN/Inf to a parameter (e.g. a range with an infinite end)
+        float target = sq ? (entry.value >= 0.5f ? sq->maxValue : sq->minValue)
+                          : pq->fromScaled(entry.value);
+        if (!std::isfinite(target)) {
+            entry.isDirty = false;
+            return;
+        }
+
         if (sq) {
             // For buttons/switches: use the switch's actual min/max values
             // OSC value >= 0.5 = maxValue (ON), < 0.5 = minValue (OFF)
@@ -1532,7 +1553,7 @@ struct OSCMapModule : Module, public OSCMapCVSource {
 
         // Echo suppression: record what we just pushed so the feedback pass
         // below does not bounce KARENO's own value straight back to it.
-        entry.lastFeedbackValue = clamp(pq->getScaledValue(), 0.f, 1.f);
+        entry.lastFeedbackValue = finiteUnit(pq->getScaledValue());
         entry.isDirty = false;  // Clear dirty flag after applying
 
         // 適用ACK: 「このパスは本当にパラメータへ届いた」を KARENO へ返す（2026-08-12）。
@@ -1596,87 +1617,19 @@ struct OSCMapModule : Module, public OSCMapCVSource {
         clearAllEntries();
 
         // Settings
-        json_t* ipJ = json_object_get(rootJ, "ipAddress");
-        if (ipJ) ipAddress = json_string_value(ipJ);
+        ipAddress = jsonString(rootJ, "ipAddress", ipAddress);
+        port = jsonString(rootJ, "port", port);
 
-        json_t* portJ = json_object_get(rootJ, "port");
-        if (portJ) port = json_string_value(portJ);
+        // Folder state
+        currentFolderId = jsonInt(rootJ, "currentFolderId", -1);
+        nextFolderUniqueId = jsonInt(rootJ, "nextFolderUniqueId", 0);
 
-        // Check version
-        int version = 1;
-        json_t* versionJ = json_object_get(rootJ, "version");
-        if (versionJ) version = static_cast<int>(json_integer_value(versionJ));
+        loadEntries(json_object_get(rootJ, "entries"));
 
-        if (version >= 2) {
-            // Restore folder state
-            json_t* cfJ = json_object_get(rootJ, "currentFolderId");
-            if (cfJ) currentFolderId = static_cast<int>(json_integer_value(cfJ));
-
-            json_t* nfJ = json_object_get(rootJ, "nextFolderUniqueId");
-            if (nfJ) nextFolderUniqueId = static_cast<int>(json_integer_value(nfJ));
-        }
-
-        // Entries
-        json_t* entriesJ = json_object_get(rootJ, "entries");
-        if (entriesJ) {
-            size_t i;
-            json_t* entryJ;
-            json_array_foreach(entriesJ, i, entryJ) {
-                // Check entry type
-                json_t* typeJ = json_object_get(entryJ, "type");
-                std::string entryType = typeJ ? json_string_value(typeJ) : "entry";
-
-                int parentFolderId = -1;
-                json_t* pfJ = json_object_get(entryJ, "parentFolderId");
-                if (pfJ) parentFolderId = static_cast<int>(json_integer_value(pfJ));
-
-                if (entryType == "folder") {
-                    // Restore folder
-                    json_t* fnJ = json_object_get(entryJ, "folderName");
-                    json_t* fiJ = json_object_get(entryJ, "folderId");
-                    if (fnJ && fiJ) {
-                        OSCEntry entry;
-                        entry.type = OSCEntry::FOLDER;
-                        entry.folderName = json_string_value(fnJ);
-                        entry.folderId = static_cast<int>(json_integer_value(fiJ));
-                        entry.parentFolderId = parentFolderId;
-
-                        entries.push_back(entry);
-                        paramHandles.push_back(nullptr);  // Folders don't have param handles
-                    }
-                } else if (entryType == "keymap") {
-                    // Skip legacy key mapping entries
-                    continue;
-                } else {
-                    // Restore OSC entry
-                    json_t* pathJ = json_object_get(entryJ, "path");
-                    if (!pathJ) continue;
-
-                    std::string path = json_string_value(pathJ);
-
-                    // Temporarily set currentFolderId to place entry in correct folder
-                    int savedFolderId = currentFolderId;
-                    currentFolderId = parentFolderId;
-                    int index = addEntry(path);
-                    currentFolderId = savedFolderId;
-
-                    // Override parentFolderId (addEntry sets it from currentFolderId)
-                    entries[index].parentFolderId = parentFolderId;
-
-                    int64_t moduleId = json_integer_value(json_object_get(entryJ, "targetModuleId"));
-                    int paramId = static_cast<int>(json_integer_value(json_object_get(entryJ, "targetParamId")));
-
-                    if (moduleId >= 0) {
-                        setMapping(index, moduleId, paramId);
-                    }
-                }
-            }
-        }
-
-        // 受信は process() に遅延起動させる（常時自動接続）。
+        // 受信は OSCMapWidget::step() に遅延起動させる（常時自動接続）。
         // ここで start/stop すると oscpack の Run() 前に AsynchronousBreak が消え、
         // join が永久ハング → 起動/Cmd+Q で固まる（2026-06-22 クラッシュログ参照）。
-        // dataFromJson が ip/port をセット済みなので、process() で読み込んだポートに張られる。
+        // dataFromJson が ip/port をセット済みなので、step() で読み込んだポートに張られる。
         receiverStartPending = true;
 
         // Clear undo/redo stacks on session load
@@ -2934,7 +2887,9 @@ struct OSCMapScrollWidget : ScrollWidget {
 
     // Finalize the reorder drag
     void endReorderDrag() {
-        if (!isDraggingReorder || !module) {
+        // The list may have changed during the drag (undo, delete)
+        if (!isDraggingReorder || !module || reorderFromIndex < 0 ||
+            reorderFromIndex >= static_cast<int>(module->entries.size())) {
             isDraggingReorder = false;
             return;
         }
@@ -3159,12 +3114,6 @@ struct OSCMapScrollWidget : ScrollWidget {
         ScrollWidget::step();
     }
 
-    static std::string toLower(const std::string& s) {
-        std::string out = s;
-        for (auto& c : out) c = std::tolower(static_cast<unsigned char>(c));
-        return out;
-    }
-
     void updateEntries() {
         if (!module) return;
 
@@ -3188,20 +3137,20 @@ struct OSCMapScrollWidget : ScrollWidget {
             visibleIndices.insert(visibleIndices.end(), entryIndices.begin(), entryIndices.end());
         } else {
             // Search across ALL entries and folders (case-insensitive)
-            std::string filterLower = toLower(module->searchFilter);
+            std::string filterLower = OSCMapModule::toLowerStr(module->searchFilter);
             for (size_t i = 0; i < module->entries.size(); i++) {
                 if (module->entries[i].isFolder()) {
                     // Search folder names
-                    if (toLower(module->entries[i].folderName).find(filterLower) != std::string::npos) {
+                    if (OSCMapModule::toLowerStr(module->entries[i].folderName).find(filterLower) != std::string::npos) {
                         visibleIndices.push_back(static_cast<int>(i));
                     }
                     continue;
                 }
                 // Search in OSC path
-                bool matchesPath = toLower(module->entries[i].path).find(filterLower) != std::string::npos;
+                bool matchesPath = OSCMapModule::toLowerStr(module->entries[i].path).find(filterLower) != std::string::npos;
                 // Search in mapped parameter name
                 std::string paramName = module->getParamName(static_cast<int>(i));
-                bool matchesParam = !paramName.empty() && toLower(paramName).find(filterLower) != std::string::npos;
+                bool matchesParam = !paramName.empty() && OSCMapModule::toLowerStr(paramName).find(filterLower) != std::string::npos;
 
                 if (matchesPath || matchesParam) {
                     visibleIndices.push_back(static_cast<int>(i));
@@ -3382,9 +3331,7 @@ void OSCMapEntryWidget::onDragMove(const DragMoveEvent& e) {
 struct OSCMapButton : OpaqueWidget {
     std::string label;
     std::function<void()> onClick = nullptr;
-    bool isToggle = false;
     bool* toggleState = nullptr;
-    NVGcolor activeColor = ML_CRYSTAL();  // (未使用: 実描画はクリスタル固定)
 
     OSCMapButton() {
         box.size = Vec(mm2px(20.0f), mm2px(7.5f));
@@ -3902,119 +3849,6 @@ struct EditOSCPathDialog : OpaqueWidget {
     }
 };
 
-// Success dialog for save confirmation - cyberpunk styled
-struct SuccessDialog : OpaqueWidget {
-    std::function<void()> onClose = nullptr;
-
-    SuccessDialog() {
-        box.size = Vec(280, 100);
-    }
-
-    void draw(const DrawArgs& args) override {
-        OpaqueWidget::draw(args);
-    }
-
-    void drawLayer(const DrawArgs& args, int layer) override {
-        if (layer == 1) {
-            NVGcontext* vg = args.vg;
-
-            // Background - cyberpunk style
-            nvgBeginPath(vg);
-            nvgRoundedRect(vg, 0, 0, box.size.x, box.size.y, 3.0f);
-            nvgFillColor(vg, nvgRGB(0x08, 0x08, 0x0c));
-            nvgFill(vg);
-
-            // Border — crystal (brand)
-            nvgStrokeColor(vg, ML_CRYSTAL());
-            nvgStrokeWidth(vg, 1.5f);
-            nvgStroke(vg);
-
-            // Corner accents — moon
-            nvgStrokeColor(vg, ML_MOON());
-            nvgStrokeWidth(vg, 1.0f);
-            nvgBeginPath(vg);
-            nvgMoveTo(vg, 0, 8);
-            nvgLineTo(vg, 0, 0);
-            nvgLineTo(vg, 8, 0);
-            nvgStroke(vg);
-            nvgBeginPath(vg);
-            nvgMoveTo(vg, box.size.x - 8, box.size.y);
-            nvgLineTo(vg, box.size.x, box.size.y);
-            nvgLineTo(vg, box.size.x, box.size.y - 8);
-            nvgStroke(vg);
-
-            // Success title — miya 発光
-            nvgFontSize(vg, 16);
-            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_TOP);
-            mlMiyaText(vg, box.size.x / 2, 15, "SUCCESS!");
-
-            // Message — crystal 発光
-            nvgFontSize(vg, 12);
-            mlCrystalText(vg, box.size.x / 2, 38, "Your configuration has been saved.");
-
-            // OK button area
-            float btnX = box.size.x / 2 - 30;
-            float btnY = 60;
-            float btnW = 60;
-            float btnH = 25;
-
-            // Button background — crystal tint + crystal border
-            nvgBeginPath(vg);
-            nvgRoundedRect(vg, btnX, btnY, btnW, btnH, 3.0f);
-            { NVGcolor c = ML_CRYSTAL(); c.a = 0.12f; nvgFillColor(vg, c); }
-            nvgFill(vg);
-            nvgStrokeColor(vg, ML_CRYSTAL());
-            nvgStrokeWidth(vg, 1.0f);
-            nvgStroke(vg);
-
-            // Button text — crystal
-            nvgFillColor(vg, ML_CRYSTAL());
-            nvgFontSize(vg, 13);
-            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-            nvgText(vg, box.size.x / 2, btnY + btnH / 2, "OK", nullptr);
-        }
-        OpaqueWidget::drawLayer(args, layer);
-    }
-
-    void step() override {
-        // Center in parent
-        if (parent) {
-            box.pos = parent->box.size.minus(box.size).div(2);
-        }
-        OpaqueWidget::step();
-    }
-
-    void onButton(const ButtonEvent& e) override {
-        // Always consume button events to prevent them from propagating
-        e.consume(this);
-
-        if (e.action == GLFW_PRESS && e.button == GLFW_MOUSE_BUTTON_LEFT) {
-            // Check if click is on the OK button
-            float btnX = box.size.x / 2 - 30;
-            float btnY = 60;
-            float btnW = 60;
-            float btnH = 25;
-
-            if (e.pos.x >= btnX && e.pos.x <= btnX + btnW &&
-                e.pos.y >= btnY && e.pos.y <= btnY + btnH) {
-                if (onClose) onClose();
-            }
-        }
-    }
-
-    void onSelectKey(const SelectKeyEvent& e) override {
-        // Close on ENTER or ESC
-        if (e.action == GLFW_PRESS) {
-            if (e.key == GLFW_KEY_ENTER || e.key == GLFW_KEY_ESCAPE) {
-                if (onClose) onClose();
-                e.consume(this);
-                return;
-            }
-        }
-        OpaqueWidget::onSelectKey(e);
-    }
-};
-
 // Dialog for creating a new folder - yellow themed
 struct NewFolderDialog : OpaqueWidget {
     OSCMapModule* module = nullptr;
@@ -4120,9 +3954,6 @@ struct NewFolderDialog : OpaqueWidget {
         OpaqueWidget::onSelectKey(e);
     }
 };
-
-// Forward declaration for OSCMapWidget (needed by dialogs)
-struct OSCMapWidget;
 
 // Dialog for renaming a folder or OSC entry - yellow themed
 struct RenameDialog : OpaqueWidget {
@@ -4809,40 +4640,15 @@ struct MelomapPanel : widget::Widget {
 // Module Widget
 //-----------------------------------------------------------------------------
 
-// Forward declaration for breadcrumb bar
-struct OSCMapBreadcrumbBar;
-
-// Forward declarations for new dialogs
-struct NewFolderDialog;
-struct RenameDialog;
-struct OSCMonitorDialog;
-
 struct OSCMapWidget : ModuleWidget {
     OSCMapModule* module = nullptr;
-    OSCMapTextField* ipField = nullptr;
-    OSCMapTextField* portField = nullptr;
-    OSCMapTextField* searchField = nullptr;
-    OSCMapButton* recvButton = nullptr;
-    OSCMapButton* monitorButton = nullptr;
-    OSCMapButton* exportButton = nullptr;
-    OSCMapButton* loadButton = nullptr;
-    OSCMapButton* mapButton = nullptr;
-    OSCMapButton* editButton = nullptr;
-    UndoRedoButton* undoButton = nullptr;
-    UndoRedoButton* redoButton = nullptr;
-    OSCMapButton* folderPlusButton = nullptr;
-    OSCMapButton* newOscButton = nullptr;
-    OSCMapScrollWidget* scrollWidget = nullptr;
-    OSCMapBreadcrumbBar* breadcrumbBar = nullptr;
     NewOSCPathDialog* dialog = nullptr;
     EditOSCPathDialog* editDialog = nullptr;
     NewFolderDialog* folderDialog = nullptr;
     RenameDialog* renameDialog = nullptr;
-    SuccessDialog* successDialog = nullptr;
     OSCMonitorDialog* monitorDialog = nullptr;
     DialogBackdrop* backdrop = nullptr;
-    bool closeSuccessDialog = false;  // Deferred close flag to avoid use-after-free
-    bool closeMonitorDialog = false;
+    bool closeDialogRequested = false;  // Dialogs close in step(): deleting one from its own callback is a use-after-free
     bool prevLeftDownForMapExit = false;  // edge-detect empty-space clicks to auto-exit mapping mode
 
     OSCMapWidget(OSCMapModule* module) {
@@ -4886,7 +4692,7 @@ struct OSCMapWidget : ModuleWidget {
             tf->module = module;
             if (module) { tf->target = &module->ipAddress; tf->onChange = [=]() { module->restartReceiver(); }; }
             tf->placeholder = "127.0.0.1";
-            addChild(tf); ipField = tf;
+            addChild(tf);
         }
         {   // Port (38px = 10.1mm)  x=109px
             OSCMapTextField* tf = createWidget<OSCMapTextField>(Vec(109.f, mm2px(row1Y)));
@@ -4894,24 +4700,22 @@ struct OSCMapWidget : ModuleWidget {
             tf->color = nvgRGBA(0x58,0xd8,0xf0,0xdd);  // crystal
             tf->module = module;
             if (module) { tf->target = &module->port; tf->onChange = [=]() { module->restartReceiver(); }; }
-            tf->placeholder = "9000";
-            addChild(tf); portField = tf;
+            tf->placeholder = DEFAULT_PORT;
+            addChild(tf);
         }
         {   // RECV (52px = 13.8mm)  x=151px
             OSCMapButton* btn = createWidget<OSCMapButton>(Vec(151.f, mm2px(row1Y)));
             btn->box.size = Vec(52.f, mm2px(fieldH));
             btn->label = "RECV";
-            btn->isToggle = true;
-            btn->activeColor = nvgRGB(0x00,0xff,0x88);
             if (module) { btn->toggleState = &module->receiving; btn->onClick = [=]() { module->toggleReceiver(); }; }
-            addChild(btn); recvButton = btn;
+            addChild(btn);
         }
         {   // MON (52px)  x=207px
             OSCMapButton* btn = createWidget<OSCMapButton>(Vec(207.f, mm2px(row1Y)));
             btn->box.size = Vec(52.f, mm2px(fieldH));
             btn->label = "MON";
             btn->onClick = [=]() { showMonitorDialog(); };
-            addChild(btn); monitorButton = btn;
+            addChild(btn);
         }
         {   // EXP (60px)  x=263px → end=323px
             // SAV(Save) は紛らわしいため削除。Export が config 保存の正式コマンド。
@@ -4919,14 +4723,14 @@ struct OSCMapWidget : ModuleWidget {
             btn->box.size = Vec(60.f, mm2px(fieldH));
             btn->label = "EXP";
             btn->onClick = [=]() { showExportDialog(); };
-            addChild(btn); exportButton = btn;
+            addChild(btn);
         }
         {   // LOAD (60px)  x=327px → end=387px, right margin=420-387=33px ✓
             OSCMapButton* btn = createWidget<OSCMapButton>(Vec(327.f, mm2px(row1Y)));
             btn->box.size = Vec(60.f, mm2px(fieldH));
             btn->label = "LOAD";
             btn->onClick = [=]() { showLoadDialog(); };
-            addChild(btn); loadButton = btn;
+            addChild(btn);
         }
 
         // ── Row 2 ─────────────────────────────────────────────────────────
@@ -4937,13 +4741,12 @@ struct OSCMapWidget : ModuleWidget {
             tf->module = module;
             if (module) tf->target = &module->searchFilter;
             tf->placeholder = "Search...";
-            addChild(tf); searchField = tf;
+            addChild(tf);
         }
         {   // MAP (46px)  x=119px
             OSCMapButton* btn = createWidget<OSCMapButton>(Vec(119.f, mm2px(row2Y)));
             btn->box.size = Vec(46.f, mm2px(fieldH));
             btn->label = "MAP";
-            btn->isToggle = true;
             if (module) {
                 btn->toggleState = &module->mappingMode;
                 btn->onClick = [=]() {
@@ -4951,27 +4754,26 @@ struct OSCMapWidget : ModuleWidget {
                     else module->enableMappingMode();
                 };
             }
-            addChild(btn); mapButton = btn;
+            addChild(btn);
         }
         {   // NEW (48px)  x=169px
             OSCMapButton* btn = createWidget<OSCMapButton>(Vec(169.f, mm2px(row2Y)));
             btn->box.size = Vec(48.f, mm2px(fieldH));
             btn->label = "NEW";
             btn->onClick = [=]() { showNewOSCDialog(); };
-            addChild(btn); newOscButton = btn;
+            addChild(btn);
         }
         {   // FLDR (48px)  x=221px
             OSCMapButton* btn = createWidget<OSCMapButton>(Vec(221.f, mm2px(row2Y)));
             btn->box.size = Vec(48.f, mm2px(fieldH));
             btn->label = "FLDR";
             btn->onClick = [=]() { showNewFolderDialog(); };
-            addChild(btn); folderPlusButton = btn;
+            addChild(btn);
         }
         {   // EDIT (46px)  x=273px
             OSCMapButton* btn = createWidget<OSCMapButton>(Vec(273.f, mm2px(row2Y)));
-            btn->box.size = mm2px(Vec(13.f, fieldH));
+            btn->box.size = Vec(46.f, mm2px(fieldH));
             btn->label = "EDIT";
-            btn->isToggle = true;
             if (module) {
                 btn->toggleState = &module->editMode;
                 btn->onClick = [=]() {
@@ -4979,10 +4781,7 @@ struct OSCMapWidget : ModuleWidget {
                     if (!module->editMode) module->selectedEntries.clear();
                 };
             }
-            addChild(btn); editButton = btn;
-        }
-        {   // EDIT の box.size を設定
-            editButton->box.size = Vec(46.f, mm2px(fieldH));
+            addChild(btn);
         }
         {   // Undo (30px)  x=323px
             UndoRedoButton* ub = createWidget<UndoRedoButton>(Vec(323.f, mm2px(row2Y)));
@@ -4990,7 +4789,7 @@ struct OSCMapWidget : ModuleWidget {
             ub->mode = UndoRedoButton::UNDO;
             ub->module = module;
             ub->onClick = [=]() { if (module) module->undo(); };
-            addChild(ub); undoButton = ub;
+            addChild(ub);
         }
         {   // Redo (30px)  x=357px → end=387px, right margin=33px ✓
             UndoRedoButton* rb = createWidget<UndoRedoButton>(Vec(357.f, mm2px(row2Y)));
@@ -4998,7 +4797,7 @@ struct OSCMapWidget : ModuleWidget {
             rb->mode = UndoRedoButton::REDO;
             rb->module = module;
             rb->onClick = [=]() { if (module) module->redo(); };
-            addChild(rb); redoButton = rb;
+            addChild(rb);
         }
 
         // ── Breadcrumb bar ────────────────────────────────────────────────
@@ -5008,7 +4807,7 @@ struct OSCMapWidget : ModuleWidget {
             OSCMapBreadcrumbBar* bb = createWidget<OSCMapBreadcrumbBar>(mm2px(Vec(LM, 34.f)));
             bb->box.size = Vec(387.f - mm2px(LM), mm2px(6.0f));
             bb->module = module;
-            addChild(bb); breadcrumbBar = bb;
+            addChild(bb);
         }
 
         // ── Scroll widget ─────────────────────────────────────────────────
@@ -5020,14 +4819,12 @@ struct OSCMapWidget : ModuleWidget {
             sw->setModule(module);
             sw->onEditPath = [this](int i) { showEditPathDialog(i); };
             sw->onRenameEntry = [this](int i) { showRenameDialog(i); };
-            addChild(sw); scrollWidget = sw;
+            addChild(sw);
         }
-        // ビジュアル面の土台（common/visual_mode.hpp）。最後に載せて全子ウィジェットの上に描く
-        miyamelo::visual::attach(this, miyamelo::visual::UTILITY);
     }
 
     bool hasOpenDialog() const {
-        return dialog || editDialog || folderDialog || renameDialog || successDialog || monitorDialog;
+        return dialog || editDialog || folderDialog || renameDialog || monitorDialog;
     }
 
     // Add a full-module backdrop overlay behind a dialog (dims background, click-outside-to-close)
@@ -5047,17 +4844,30 @@ struct OSCMapWidget : ModuleWidget {
         }
     }
 
+    template <typename TDialog>
+    void closeDialog(TDialog*& openDialog) {
+        if (!openDialog) return;
+        removeChild(openDialog);
+        delete openDialog;
+        openDialog = nullptr;
+    }
+
+    void closeDialogs() {
+        closeDialog(dialog);
+        closeDialog(editDialog);
+        closeDialog(folderDialog);
+        closeDialog(renameDialog);
+        closeDialog(monitorDialog);
+        removeBackdrop();
+        closeDialogRequested = false;
+    }
+
     void showNewOSCDialog() {
         if (hasOpenDialog()) return;
 
         dialog = new NewOSCPathDialog();
         dialog->module = module;
-        dialog->onClose = [=]() {
-            removeChild(dialog);
-            delete dialog;
-            dialog = nullptr;
-            removeBackdrop();
-        };
+        dialog->onClose = [=]() { closeDialogRequested = true; };
         dialog->setup();
         addBackdrop();
         addChild(dialog);
@@ -5070,12 +4880,7 @@ struct OSCMapWidget : ModuleWidget {
         editDialog = new EditOSCPathDialog();
         editDialog->module = module;
         editDialog->entryIndex = entryIndex;
-        editDialog->onClose = [=]() {
-            removeChild(editDialog);
-            delete editDialog;
-            editDialog = nullptr;
-            removeBackdrop();
-        };
+        editDialog->onClose = [=]() { closeDialogRequested = true; };
         editDialog->setup(module->entries[entryIndex].path);
         addBackdrop();
         addChild(editDialog);
@@ -5086,12 +4891,7 @@ struct OSCMapWidget : ModuleWidget {
 
         folderDialog = new NewFolderDialog();
         folderDialog->module = module;
-        folderDialog->onClose = [=]() {
-            removeChild(folderDialog);
-            delete folderDialog;
-            folderDialog = nullptr;
-            removeBackdrop();
-        };
+        folderDialog->onClose = [=]() { closeDialogRequested = true; };
         folderDialog->setup();
         addBackdrop();
         addChild(folderDialog);
@@ -5108,12 +4908,7 @@ struct OSCMapWidget : ModuleWidget {
         renameDialog = new RenameDialog();
         renameDialog->module = module;
         renameDialog->entryIndex = entryIndex;
-        renameDialog->onClose = [=]() {
-            removeChild(renameDialog);
-            delete renameDialog;
-            renameDialog = nullptr;
-            removeBackdrop();
-        };
+        renameDialog->onClose = [=]() { closeDialogRequested = true; };
         renameDialog->setup(currentName, isFolder);
         addBackdrop();
         addChild(renameDialog);
@@ -5152,32 +4947,17 @@ struct OSCMapWidget : ModuleWidget {
         }
     }
 
-    void showSuccessDialog() {
-        if (successDialog) return;  // Already showing
-
-        successDialog = new SuccessDialog();
-        successDialog->onClose = [=]() {
-            // Defer deletion to step() to avoid use-after-free crash
-            closeSuccessDialog = true;
-        };
-        addBackdrop();
-        addChild(successDialog);
-    }
-
     void showMonitorDialog() {
         if (monitorDialog) {
             // Already open — close it (toggle behavior)
-            closeMonitorDialog = true;
+            closeDialogRequested = true;
             return;
         }
         if (hasOpenDialog()) return;
 
         monitorDialog = new OSCMonitorDialog();
         monitorDialog->module = module;
-        if (module) module->monitorActive = true;
-        monitorDialog->onClose = [=]() {
-            closeMonitorDialog = true;
-        };
+        monitorDialog->onClose = [=]() { closeDialogRequested = true; };
         addBackdrop();
         addChild(monitorDialog);
     }
@@ -5203,62 +4983,9 @@ struct OSCMapWidget : ModuleWidget {
             module->pumpOSC();
         }
 
-        // Handle deferred monitor dialog close
-        if (closeMonitorDialog && monitorDialog) {
-            if (module) module->monitorActive = false;
-            removeChild(monitorDialog);
-            delete monitorDialog;
-            monitorDialog = nullptr;
-            closeMonitorDialog = false;
-            removeBackdrop();
-        }
-
-        // Handle deferred success dialog close (to avoid use-after-free in event handling)
-        if (closeSuccessDialog && successDialog) {
-            removeChild(successDialog);
-            delete successDialog;
-            successDialog = nullptr;
-            closeSuccessDialog = false;
-            removeBackdrop();
-        }
-
-        // Handle deferred backdrop-click close (user clicked outside a dialog)
-        if (backdrop && backdrop->closeRequested) {
-            // Close whichever dialog is currently open
-            if (dialog) {
-                removeChild(dialog);
-                delete dialog;
-                dialog = nullptr;
-            }
-            if (editDialog) {
-                removeChild(editDialog);
-                delete editDialog;
-                editDialog = nullptr;
-            }
-            if (folderDialog) {
-                removeChild(folderDialog);
-                delete folderDialog;
-                folderDialog = nullptr;
-            }
-            if (renameDialog) {
-                removeChild(renameDialog);
-                delete renameDialog;
-                renameDialog = nullptr;
-            }
-            if (successDialog) {
-                removeChild(successDialog);
-                delete successDialog;
-                successDialog = nullptr;
-                closeSuccessDialog = false;
-            }
-            if (monitorDialog) {
-                if (module) module->monitorActive = false;
-                removeChild(monitorDialog);
-                delete monitorDialog;
-                monitorDialog = nullptr;
-                closeMonitorDialog = false;
-            }
-            removeBackdrop();
+        // Close the open dialog (requested by the dialog itself or by a click outside it)
+        if (closeDialogRequested || (backdrop && backdrop->closeRequested)) {
+            closeDialogs();
         }
 
         if (!module) return;
@@ -5375,37 +5102,10 @@ struct OSCMapWidget : ModuleWidget {
         }
 
         // Close any open dialog when ESC is pressed anywhere over the module
-        if (e.action == GLFW_PRESS && e.key == GLFW_KEY_ESCAPE) {
-            if (dialog) {
-                if (dialog->onClose) dialog->onClose();
-                e.consume(this);
-                return;
-            }
-            if (editDialog) {
-                if (editDialog->onClose) editDialog->onClose();
-                e.consume(this);
-                return;
-            }
-            if (folderDialog) {
-                if (folderDialog->onClose) folderDialog->onClose();
-                e.consume(this);
-                return;
-            }
-            if (renameDialog) {
-                if (renameDialog->onClose) renameDialog->onClose();
-                e.consume(this);
-                return;
-            }
-            if (successDialog) {
-                if (successDialog->onClose) successDialog->onClose();
-                e.consume(this);
-                return;
-            }
-            if (monitorDialog) {
-                if (monitorDialog->onClose) monitorDialog->onClose();
-                e.consume(this);
-                return;
-            }
+        if (e.action == GLFW_PRESS && e.key == GLFW_KEY_ESCAPE && hasOpenDialog()) {
+            closeDialogRequested = true;
+            e.consume(this);
+            return;
         }
         ModuleWidget::onHoverKey(e);
     }

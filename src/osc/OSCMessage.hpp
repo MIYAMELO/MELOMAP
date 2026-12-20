@@ -73,7 +73,6 @@ struct OSCMessage {
     int32_t getArgAsInt(size_t index) const {
         if (index < args.size()) {
             if (args[index].typeTag == osc::INT32_TYPE_TAG) return args[index].intValue;
-            if (args[index].typeTag == osc::FLOAT_TYPE_TAG) return static_cast<int32_t>(args[index].floatValue);
         }
         return 0;
     }
@@ -83,11 +82,6 @@ struct OSCMessage {
             if (args[index].typeTag == osc::STRING_TYPE_TAG) return args[index].stringValue;
         }
         return "";
-    }
-
-    void clear() {
-        address.clear();
-        args.clear();
     }
 };
 

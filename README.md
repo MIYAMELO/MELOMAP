@@ -1,6 +1,6 @@
 # MELOMAP :: OSC
 
-**A cyberpunk-themed OSC-to-parameter mapper for VCV Rack 2**
+**An OSC-to-parameter mapper for VCV Rack 2**
 
 Route incoming OSC (Open Sound Control) messages to any parameter in your VCV Rack patch. Organize your mappings with folders, monitor live OSC traffic, and control everything from external apps, hardware controllers, or DAWs.
 
@@ -19,8 +19,9 @@ Route incoming OSC (Open Sound Control) messages to any parameter in your VCV Ra
   - [Multi-Select](#multi-select)
   - [Search](#search)
   - [OSC Monitor](#osc-monitor)
-  - [Save, Load, and Export](#save-load-and-export)
+  - [Load and Export](#load-and-export)
   - [Context Menus](#context-menus)
+- [Network and Safety](#network-and-safety)
 - [Troubleshooting](#troubleshooting)
 - [Authors](#authors)
 
@@ -32,13 +33,13 @@ Get up and running in under a minute:
 
 1. **Add the module** to your VCV Rack patch (right-click the rack background, search for "MELOMAP").
 
-2. **Set your IP and port.** The IP address field (default `127.0.0.1`) and port field (default `9000`) are in the upper-left corner of the module. Change these to match your OSC source.
+2. **Set your IP and port.** The IP address field (default `127.0.0.1`) and port field (default `9001`) are in the upper-left corner of the module. Change these to match your OSC source.
 
-3. **Start receiving.** Click the **Receive** button. It turns green when active.
+3. **Start receiving.** Receiving starts automatically. The light next to the IP field is green while active. Click **RECV** to stop or start.
 
-4. **Create an OSC entry.** Click **New Entry** and type the OSC address path you want to listen to (e.g. `/fader/1`). Press **Enter** to confirm.
+4. **Create an OSC entry.** Click **NEW** and type the OSC address path you want to listen to (e.g. `/fader/1`). Press **Enter** to confirm.
 
-5. **Map it to a parameter.** Click **Map**, then click the entry you just created, then click any knob, slider, or button on another module in your patch. The parameter name appears in green next to the entry.
+5. **Map it to a parameter.** Click **MAP**, then click the entry you just created, then click any knob, slider, or button on another module in your patch. The parameter name appears next to the entry.
 
 6. **Send OSC from your source.** Any OSC messages sent to the configured address on the matching path will now control that parameter in real time.
 
@@ -52,12 +53,13 @@ The module listens for incoming UDP-based OSC messages.
 
 | Field | Location | Default | Description |
 |-------|----------|---------|-------------|
-| **IP Address** | Upper-left | `127.0.0.1` | The network address to listen on. Use `127.0.0.1` for local traffic. |
-| **Port** | Next to IP | `9000` | UDP port to listen on. Must be between 1024 and 65535. |
+| **IP Address** | Upper-left | `127.0.0.1` | `127.0.0.1` accepts messages from this computer only. Any other address (e.g. your LAN IP or `0.0.0.0`) accepts messages from the whole network. |
+| **Port** | Next to IP | `9001` | UDP port to listen on. Must be between 1024 and 65535. |
 
-- Click the **Receive** button to start or stop the listener. The button turns **green** when active.
+- Click the **RECV** button to start or stop the listener. The light is **green** when active.
 - If you change the IP or port while receiving, the listener automatically restarts with the new settings.
-- Supported OSC argument types: **float**, **int32**, and **string**.
+- The first argument sets the value: **float**, **double**, **int32**, **int64**, or **boolean**. Values are limited to 0.0-1.0.
+- NaN and infinite values are ignored, and the parameter keeps its last value.
 
 ---
 
@@ -67,7 +69,7 @@ Each entry represents a single OSC address path that you want to listen to and r
 
 **Creating a new entry:**
 
-1. Click **New Entry**.
+1. Click **NEW**.
 2. Type the OSC path (e.g. `/volume`, `/fx/reverb/mix`).
 3. Press **Enter** to create or **Escape** to cancel.
 
@@ -92,7 +94,7 @@ Folders let you organize your OSC entries into groups.
 
 **Creating a folder:**
 
-1. Click **New Fldr**.
+1. Click **FLDR**.
 2. Type a name and press **Enter**.
 
 **Navigating folders:**
@@ -117,20 +119,19 @@ Mapping connects an OSC address path to a specific knob, slider, button, or othe
 
 **How to map:**
 
-1. Click the **Map** button (it lights up cyan).
+1. Click the **MAP** button (it lights up cyan).
 2. Click the OSC entry you want to map.
 3. Hover over any module in your patch -- the target module highlights.
 4. Click the parameter (knob, slider, switch) you want to control.
-5. The mapped parameter name appears in **green** next to the entry.
+5. The mapped parameter name appears next to the entry.
 
 **Visual indicators:**
 
 | Color | Meaning |
 |-------|---------|
 | Cyan entry text | Entry is mapped to a parameter |
-| Yellow entry text | Entry is not yet mapped |
-| Green parameter name | Successfully mapped target parameter |
-| "(deleted)" in pink | The target module was removed from the patch |
+| Gray entry text | Entry is not yet mapped |
+| "(deleted)" in red | The target module was removed from the patch |
 
 **Clearing a mapping:**
 
@@ -159,7 +160,7 @@ Incoming OSC float values automatically update this slider in real time.
 
 ### Edit Mode
 
-Click the **Edit** button to toggle Edit mode.
+Click the **EDIT** button to toggle Edit mode.
 
 Edit mode enables:
 
@@ -176,11 +177,11 @@ Select multiple entries at once to perform bulk actions.
 
 **How to select:**
 
-1. Enable **Edit mode** (click the Edit button).
+1. Enable **Edit mode** (click the EDIT button).
 2. **Click a checkbox** to select/deselect an individual entry.
 3. **Shift + click** a checkbox to select a range from the last clicked checkbox to the current one.
 
-Selected entries are highlighted with a yellow background and a yellow left bar.
+Selected entries are highlighted, with a bright bar on the left.
 
 **Bulk actions (via right-click context menu):**
 
@@ -196,7 +197,7 @@ The context menu header shows **(N selected)** to confirm how many items will be
 
 ### Search
 
-The search field is located below the buttons on the left side (placeholder text: "Search Mappings...").
+The search field is located below the buttons on the left side (placeholder text: "Search...").
 
 - **Live filtering** -- results update as you type.
 - **Case-insensitive** -- "volume" matches "Volume", "/OSC/VOLUME", etc.
@@ -218,7 +219,7 @@ The OSC Monitor shows all incoming OSC messages in real time, regardless of whet
 
 **Opening the monitor:**
 
-Click the **OSC-Mon** button. Click it again (or press **Escape**, or click **Close**) to dismiss.
+Click the **MON** button. Press **Escape**, click **Close**, or click outside the dialog to dismiss.
 
 **Monitor features:**
 
@@ -226,7 +227,7 @@ Click the **OSC-Mon** button. Click it again (or press **Escape**, or click **Cl
 - Each message row shows:
   - **OSC address** (e.g. `/fader/1`) in cyan
   - **Mini value slider** for float arguments (visual bar from 0 to 1)
-  - **Argument values** in yellow
+  - **Argument values**
 - **Connection info** at the top shows the current IP:Port and receiving status.
 - **Scroll** with the mouse wheel to browse the message history.
 - **Clear** button removes all logged messages.
@@ -236,15 +237,14 @@ Click the **OSC-Mon** button. Click it again (or press **Escape**, or click **Cl
 
 ---
 
-### Save, Load, and Export
+### Load and Export
 
 Your entire OSC configuration (entries, folders, mappings, IP, and port) can be saved to and loaded from JSON files.
 
 | Button | Action |
 |--------|--------|
-| **Export** | Always opens a "Save As" file dialog. Creates a new JSON file. |
-| **Save** | If a config file was previously loaded or exported, it overwrites that file silently. Otherwise, behaves like Export. |
-| **Load** | Opens a file dialog to select a JSON configuration file. Replaces the current configuration. |
+| **EXP** | Opens a "Save As" file dialog and writes a JSON file. |
+| **LOAD** | Opens a file dialog to select a JSON configuration file. Replaces the current configuration. |
 
 **What gets saved:**
 
@@ -253,8 +253,6 @@ Your entire OSC configuration (entries, folders, mappings, IP, and port) can be 
 - All parameter mappings (target module and parameter IDs)
 - Current values
 - IP address and port settings
-
-A confirmation dialog appears after a successful save or export.
 
 ---
 
@@ -291,26 +289,33 @@ When multiple items are selected and you right-click one of the selected items, 
 
 ---
 
+## Network and Safety
+
+- With the default IP address (`127.0.0.1`), MELOMAP accepts messages from this computer only. Any other address opens the port to your network. OSC has no password, so do that only on networks you trust.
+- MELOMAP sends OSC to `127.0.0.1:7002` (this computer only): the current value of each mapped parameter when it changes, and `/mmack/<path>` when a message has reached its parameter. This lets a controller show the real state of the patch. If nothing listens on that port, the messages are discarded.
+- Malformed packets are ignored, and damaged configuration files are repaired or rejected while loading.
+
+---
+
 ## Troubleshooting
 
 ### I'm not receiving any OSC messages
 
-1. **Is the Receive button active?** It should be **green**. Click it to toggle.
-2. **Check your IP address.** Use `127.0.0.1` if both VCV Rack and your OSC source are on the same computer. Use your machine's LAN IP (e.g. `192.168.1.x`) if sending from another device.
+1. **Is MELOMAP receiving?** The light next to the IP field should be **green**. Click **RECV** to toggle.
+2. **Check your IP address.** Use `127.0.0.1` if both VCV Rack and your OSC source are on the same computer. If you send from another device, you must enter your machine's LAN IP (e.g. `192.168.1.x`) or `0.0.0.0`.
 3. **Check the port number.** Make sure it matches the port your OSC source is sending to. The port must be between 1024 and 65535.
 4. **Firewall.** Make sure your operating system's firewall isn't blocking UDP traffic on that port.
-5. **Is another app using the port?** Only one application can listen on a given port at a time. Close other apps that might be using the same port (other DAWs, OSC tools, etc.).
-6. **Use the OSC Monitor** (click **OSC-Mon**) to verify whether messages are actually arriving. If messages appear in the monitor but aren't controlling parameters, check your entry paths and mappings.
+5. **Is another app using the port?** Two applications listening on the same port can take each other's messages. Close other apps that might be using the same port (other DAWs, OSC tools, etc.).
+6. **Use the OSC Monitor** (click **MON**) to verify whether messages are actually arriving. If messages appear in the monitor but aren't controlling parameters, check your entry paths and mappings.
 
 ### How do I see incoming OSC messages?
 
-Click the **OSC-Mon** button to open the OSC Monitor. It displays a live, scrollable list of all incoming OSC messages with their addresses and values, regardless of whether they match any configured entry.
+Click the **MON** button to open the OSC Monitor. It displays a live, scrollable list of all incoming OSC messages with their addresses and values, regardless of whether they match any configured entry.
 
 ### How can I save my configuration?
 
-- Click **Save** to save to the current file (or open a Save dialog if no file was loaded).
-- Click **Export** to always create a new file via a Save dialog.
-- Click **Load** to restore a previously saved configuration.
+- Click **EXP** to write a file via a Save dialog.
+- Click **LOAD** to restore a previously saved configuration.
 
 Configurations are saved as JSON files that include all entries, folders, mappings, and connection settings.
 
@@ -323,12 +328,12 @@ This means the target module was removed from your patch. The entry still exists
 
 ### My entries are gone after restarting VCV Rack
 
-The module saves its state with the patch. Make sure you save your VCV Rack patch (Ctrl/Cmd + S). For portable configurations that can be shared or backed up independently of the patch, use the **Export** button to save to a JSON file.
+The module saves its state with the patch. Make sure you save your VCV Rack patch (Ctrl/Cmd + S). For portable configurations that can be shared or backed up independently of the patch, use the **EXP** button to save to a JSON file.
 
 ### OSC messages are arriving but a parameter isn't responding
 
 - Verify the OSC path in your entry exactly matches the address your source is sending (paths are case-sensitive in OSC).
-- Check that the entry is **mapped** (the parameter name should appear in green). If the text is yellow, the entry isn't mapped yet.
+- Check that the entry is **mapped** (the parameter name should appear next to it). If the entry text is gray, it isn't mapped yet.
 - Make sure the incoming value is a **float between 0.0 and 1.0**. The module maps this range to the parameter's full range.
 
 ---

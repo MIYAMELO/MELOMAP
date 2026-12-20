@@ -1,21 +1,17 @@
 // ─────────────────────────────────────────────────────────────────────────────
 //  MELOMAP :: CV  — CV output expander for MELOMAP :: OSC
 //
-//  Sits to the RIGHT of MELOMAP. Reads the OSC-value snapshot MELOMAP publishes
-//  on its rightExpander, and drives 8 CV output jacks from chosen OSC addresses
-//  (e.g. KARENO camera hand tracking /mm/handx, /mm/handy, /mm/hand1).
-//
-//  Chainable: forwards the same snapshot on its own rightExpander so more CV
-//  expanders can be daisy-chained  [ MELOMAP ] → [ CV ] → [ CV ] → …
+//  Sits to the RIGHT of MELOMAP. Reads MELOMAP's OSC-value snapshot and drives
+//  8 CV output jacks from chosen OSC addresses (e.g. /mm/handx).
+//  Chainable: [ MELOMAP ] → [ CV ] → [ CV ] → …
 // ─────────────────────────────────────────────────────────────────────────────
 #include "plugin.hpp"
 #include "oscmap_expander.hpp"
-#include <cstring>
+#include <mutex>
 #include <cctype>
 #include <cmath>
 #include <string>
 #include <vector>
-#include "visual_mode.hpp"
 
 using namespace rack;
 
@@ -83,13 +79,20 @@ struct OSCMapCVModule : Module, public OSCMapCVSource {
     enum OutputIds { OUT_0, NUM_OUTPUTS = OUT_0 + CVN };
     enum LightIds  { NUM_LIGHTS };
 
-    std::string jackPath[CVN];      // assigned OSC address per jack
+    std::string jackPath[CVN];      // assigned OSC address per jack (write with setJackPath)
+    std::mutex  pathMutex;          // guards jackPath between the UI and audio threads
     int         jackRange[CVN];     // output range per jack
     bool        jackSlew[CVN];      // smoothing on/off per jack
     float       slewState[CVN];     // smoothed value state
     int         cachedSlot[CVN];    // resolved snapshot slot index (-1 = none)
     float       slewCoeff = 0.f;
     dsp::ClockDivider resolveDivider;
+
+    // UI thread. The audio thread compares these strings, so never write them unlocked.
+    void setJackPath(int j, const std::string& path) {
+        std::lock_guard<std::mutex> lock(pathMutex);
+        jackPath[j] = path;
+    }
 
     void initSlew(float sr) { slewCoeff = 1.f - std::exp(-1.f / (sr * 0.015f)); }  // 15ms
 
@@ -134,18 +137,23 @@ struct OSCMapCVModule : Module, public OSCMapCVSource {
         bool ok = in && in->connected;
 
         // Re-resolve path→slot occasionally (paths rarely change).
+        // try_lock: the audio thread never waits; it simply retries next time.
         if (resolveDivider.process()) {
-            for (int j = 0; j < CVN; j++)
-                cachedSlot[j] = ok ? findSlot(in, jackPath[j]) : -1;
+            std::unique_lock<std::mutex> lock(pathMutex, std::try_to_lock);
+            if (lock.owns_lock()) {
+                for (int j = 0; j < CVN; j++)
+                    cachedSlot[j] = ok ? findSlot(in, jackPath[j]) : -1;
+            }
         }
 
         for (int j = 0; j < CVN; j++) {
             float x = 0.f;
             int s = cachedSlot[j];
             if (ok && s >= 0 && s < in->count)
-                x = clamp(in->slots[s].value, 0.f, 1.f);
+                x = finiteUnit(in->slots[s].value);
             if (jackSlew[j]) slewState[j] += slewCoeff * (x - slewState[j]);
             else             slewState[j]  = x;
+            if (!std::isfinite(slewState[j])) slewState[j] = 0.f;   // never hold or output NaN/Inf
             outputs[OUT_0 + j].setVoltage(mapRange(jackRange[j], slewState[j]));
         }
     }
@@ -177,7 +185,7 @@ struct OSCMapCVModule : Module, public OSCMapCVSource {
 
     void dataFromJson(json_t* root) override {
         if (json_t* jp = json_object_get(root, "jackPath"))
-            for (int j = 0; j < CVN; j++) { json_t* v = json_array_get(jp, j); if (v && json_is_string(v)) jackPath[j] = json_string_value(v); }
+            for (int j = 0; j < CVN; j++) { json_t* v = json_array_get(jp, j); if (v && json_is_string(v)) setJackPath(j, json_string_value(v)); }
         if (json_t* jr = json_object_get(root, "jackRange"))
             for (int j = 0; j < CVN; j++) { json_t* v = json_array_get(jr, j); if (v && json_is_integer(v)) { int r = (int)json_integer_value(v); if (r >= 0 && r < R_NUM) jackRange[j] = r; } }
         if (json_t* js = json_object_get(root, "jackSlew"))
@@ -189,20 +197,22 @@ struct OSCMapCVModule : Module, public OSCMapCVSource {
 //  Assignment text field + custom output port with context menu
 // ═════════════════════════════════════════════════════════════════════════════
 struct CVPathField : ui::TextField {
-    std::string* target = nullptr;
+    OSCMapCVModule* mod = nullptr;
+    int jack = 0;
+    void apply() { if (mod) mod->setJackPath(jack, text); }
     CVPathField() { box.size = Vec(180.f, 22.f); placeholder = "/mm/handx"; }
     void onChange(const ChangeEvent& e) override {
         ui::TextField::onChange(e);
-        if (target) *target = text;
+        apply();
     }
     void onSelectKey(const SelectKeyEvent& e) override {
         if (e.action == GLFW_PRESS && (e.key == GLFW_KEY_ENTER || e.key == GLFW_KEY_KP_ENTER)) {
-            if (target) *target = text;
+            apply();
             e.consume(this);
             return;
         }
         ui::TextField::onSelectKey(e);
-        if (target) *target = text;
+        apply();
     }
 };
 
@@ -225,15 +235,16 @@ struct CVOutPort : PJ301MPort {
             std::string pp = p;
             menu->addChild(createCheckMenuItem(p, "",
                 [m, jk, pp]() { return m->jackPath[jk] == pp; },
-                [m, jk, pp]() { m->jackPath[jk] = pp; }));
+                [m, jk, pp]() { m->setJackPath(jk, pp); }));
         }
 
         // Manual entry
         auto* tf = new CVPathField;
         tf->text   = mod->jackPath[jack];
-        tf->target = &mod->jackPath[jack];
+        tf->mod    = mod;
+        tf->jack   = jack;
         menu->addChild(tf);
-        menu->addChild(createMenuItem("Clear", "", [m, jk]() { m->jackPath[jk] = ""; }));
+        menu->addChild(createMenuItem("Clear", "", [m, jk]() { m->setJackPath(jk, ""); }));
 
         // Output range
         menu->addChild(new ui::MenuSeparator);
@@ -369,8 +380,6 @@ struct OSCMapCVWidget : ModuleWidget {
             p->mod = module; p->jack = j;
             addOutput(p);
         }
-        // ビジュアル面の土台（common/visual_mode.hpp）。最後に載せて全子ウィジェットの上に描く
-        miyamelo::visual::attach(this, miyamelo::visual::UTILITY);
     }
 
     void step() override {

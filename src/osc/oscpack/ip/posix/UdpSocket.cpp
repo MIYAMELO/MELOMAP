@@ -34,6 +34,7 @@
 #include <csignal>
 #include <vector>
 #include <algorithm>
+#include <atomic>
 
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -186,7 +187,7 @@ class SocketReceiveMultiplexer::Implementation {
 public:
     std::vector<std::pair<UdpSocket*, PacketListener*>> socketListeners_;
     std::vector<std::pair<int, TimerListener*>> timerListeners_;
-    volatile bool break_;
+    std::atomic<bool> break_;
 
     Implementation() : break_(false) {}
 
@@ -218,8 +219,8 @@ public:
         const int bufferSize = 65536;
         char buffer[bufferSize];
 
-        break_ = false;
-
+        // break_ is deliberately not reset here: AsynchronousBreak() may already have
+        // been called between thread creation and Run(), and must not be lost.
         while (!break_) {
             fd_set readfds;
             FD_ZERO(&readfds);
@@ -227,6 +228,8 @@ public:
             int maxfd = 0;
             for (const auto& sl : socketListeners_) {
                 int fd = sl.first->impl_->socket_;
+                if (fd < 0 || fd >= FD_SETSIZE)  // FD_SET would write past the fd_set
+                    throw SocketException("socket descriptor out of range for select()");
                 FD_SET(fd, &readfds);
                 if (fd > maxfd) maxfd = fd;
             }

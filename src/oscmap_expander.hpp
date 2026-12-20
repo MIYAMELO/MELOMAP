@@ -1,19 +1,21 @@
 #pragma once
 #include <rack.hpp>
+#include <cmath>
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  MELOMAP → MELOMAP CV expander message
+//  MELOMAP → MELOMAP CV expander
 //
-//  MELOMAP (mother) publishes a fixed-size snapshot of its OSC entries
-//  (path + current normalized value) on its rightExpander. Each MELOMAP CV
-//  expander reads it from leftExpander.consumerMessage, drives its CV jacks,
-//  and forwards the same snapshot on its own rightExpander so more CV
-//  expanders can be daisy-chained to the right:
+//  MELOMAP keeps a fixed-size snapshot of its OSC entries (path + current
+//  normalized value). Each MELOMAP CV expander to its right reads it through
+//  OSCMapCVSource (below) and drives its CV jacks. Expanders can be chained:
 //
 //     [ MELOMAP ] → [ CV ] → [ CV ] → ...
-//
-//  POD struct (fixed size) — safe to memcpy / assign between the double buffers.
 // ─────────────────────────────────────────────────────────────────────────────
+
+// Clamp to 0..1, and turn NaN/Inf into 0 (rack::clamp() turns NaN into the maximum).
+inline float finiteUnit(float x) {
+    return std::isfinite(x) ? rack::math::clamp(x, 0.f, 1.f) : 0.f;
+}
 
 struct OSCMapCVMessage {
     static constexpr int MAX_SLOTS = 64;   // max OSC entries mirrored to the chain
@@ -25,7 +27,6 @@ struct OSCMapCVMessage {
     struct Slot {
         char  path[PATH_LEN] = {};         // OSC address, e.g. "/mm/handx"
         float value = 0.f;                 // latest normalized value 0..1
-        bool  active = false;              // recently received data
     } slots[MAX_SLOTS];
 };
 
