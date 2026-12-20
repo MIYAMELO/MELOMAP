@@ -6,6 +6,8 @@ The source code is licensed under the GNU General Public License v3.0 only (GPL-
 
 The bundled `src/osc/oscpack/` is oscpack by Ross Bencina (MIT-style license). Its license notice is kept in each of its files.
 
+Parts of the entry list are adapted from [OSC'elot](https://github.com/The-Modular-Mind/oscelot) by The Modular Mind (GPL-3.0-only).
+
 ---
 
                     GNU GENERAL PUBLIC LICENSE
