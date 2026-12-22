@@ -6,10 +6,10 @@
     "name": "MIYAMELO",
     "brand": "MIYAMELO",
     "authorEmail": "info@miyamelo.ch",
-    "pluginUrl": "",
+    "pluginUrl": "https://github.com/MIYAMELO/MELOMAP",
     "authorUrl": "https://miyamelo.ch",
-    "sourceUrl": "",
-    "manualUrl": "",
+    "sourceUrl": "https://github.com/MIYAMELO/MELOMAP",
+    "manualUrl": "https://github.com/MIYAMELO/MELOMAP#readme",
     "modules": [
         {
             "slug": "OSCMap",
